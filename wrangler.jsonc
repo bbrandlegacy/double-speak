@@ -1,0 +1,34 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "double-speak",
+  "main": "./worker/index.ts",
+  "compatibility_date": "2026-12-11",
+  "routes": [
+    {
+      "pattern": "doublespeak.mentislab.net",
+      "custom_domain": true
+    }
+  ],
+  "assets": {
+    "not_found_handling": "single-page-application",
+    "binding": "ASSETS"
+  },
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "double-speak-db",
+      "database_id": "5bbf264f-1f50-408b-b35b-c02603acc7e4",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "vars": {
+    "APP_ENV": "production",
+    "APP_NAME": "Double Speak · Mentis Labs"
+  }
+}

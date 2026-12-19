@@ -1,111 +1,148 @@
-export interface AuthUser {
-  id: string;
-  username: string;
-  displayName: string;
-  avatarId: string;
-  createdAt: string;
+import type {
+  AuthUser,
+  CustomReframe,
+  LeaderboardEntry,
+  PlayerState,
+  ProxmoxSparReply,
+  RankInfo,
+} from '../types/game';
+
+const LOCAL_STATE_KEY = 'double_speak_state_v2';
+const LOCAL_ARSENAL_KEY = 'double_speak_arsenal_v2';
+
+// ─── Date & Streak Helpers ──────────────────────────────────────────────────
+
+function getTodayIsoDate(): string {
+  const now = new Date();
+  const year = now.getFullYear();
+  const month = String(now.getMonth() + 1).padStart(2, '0');
+  const day = String(now.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
 }
 
-export interface PlayerState {
-  xp: number;
-  streakDays: number;
-  lastActiveDate: string;
-  soundEnabled: boolean;
-  completedStages: string[];
-  stageCheckpoints: Record<string, number>; // stageId -> saved step index on ✕ exit
-  moveMastery: Record<string, number>;
-  bossesDefeated: string[];
-  totalCorrect: number;
-  totalAnswered: number;
+function daysBetweenIsoDates(fromDate: string, toDate: string): number {
+  const from = Date.parse(`${fromDate}T00:00:00Z`);
+  const to = Date.parse(`${toDate}T00:00:00Z`);
+  if (Number.isNaN(from) || Number.isNaN(to)) return 0;
+  return Math.round((to - from) / (1000 * 60 * 60 * 24));
 }
 
-export interface LeaderboardEntry {
-  id: string;
-  displayName: string;
-  avatarId: string;
-  xp: number;
-  streakDays: number;
+export function touchDailyStreak(state: PlayerState): PlayerState {
+  const today = getTodayIsoDate();
+  if (!state.lastActiveDate) {
+    return { ...state, lastActiveDate: today, streakDays: Math.max(1, state.streakDays) };
+  }
+  if (state.lastActiveDate === today) {
+    return state;
+  }
+  const diff = daysBetweenIsoDates(state.lastActiveDate, today);
+  if (diff === 1) {
+    return { ...state, lastActiveDate: today, streakDays: Math.max(1, state.streakDays) + 1 };
+  }
+  if (diff > 1) {
+    return { ...state, lastActiveDate: today, streakDays: 1 };
+  }
+  return state;
 }
 
-export interface CustomReframe {
-  id: string;
-  belief_a: string;
-  connector: string;
-  belief_b: string;
-  pattern_id: string;
-  reframe_text: string;
-  notes?: string;
-  created_at: string;
+// ─── 9-Tier Rank Progression ────────────────────────────────────────────────
+
+export const RANKS: readonly RankInfo[] = [
+  { title: 'Observer', tier: 1, minXp: 0, nextXp: 150, color: 'indigo', badge: 'I' },
+  { title: 'Listener', tier: 2, minXp: 150, nextXp: 350, color: 'emerald', badge: 'II' },
+  { title: 'Spotter', tier: 3, minXp: 350, nextXp: 650, color: 'emerald', badge: 'III' },
+  { title: 'Reframer', tier: 4, minXp: 650, nextXp: 1050, color: 'indigo', badge: 'IV' },
+  { title: 'Pivot Artist', tier: 5, minXp: 1050, nextXp: 1550, color: 'violet', badge: 'V' },
+  { title: 'Frame Architect', tier: 6, minXp: 1550, nextXp: 2200, color: 'violet', badge: 'VI' },
+  { title: 'Mind Tactician', tier: 7, minXp: 2200, nextXp: 3000, color: 'rose', badge: 'VII' },
+  { title: 'Master Strategist', tier: 8, minXp: 3000, nextXp: 4000, color: 'gold', badge: 'VIII' },
+  { title: 'Sovereign Voice', tier: 9, minXp: 4000, nextXp: null, color: 'gold', badge: 'IX' },
+] as const;
+
+export function computeRank(xp: number): RankInfo {
+  const safeXp = Number.isFinite(xp) ? Math.max(0, Math.floor(xp)) : 0;
+  let current = RANKS[0];
+  for (const rank of RANKS) {
+    if (safeXp >= rank.minXp) {
+      current = rank;
+    } else {
+      break;
+    }
+  }
+  return current;
 }
 
-export interface ProxmoxSparReply {
-  bossResponse: string;
-  detectedPattern: string;
-  frameShiftScore: number;
-  critique: string;
-  bossDamage: number;
-  bossCounterPattern?: string;
-}
-
-const STATE_KEY = 'double_speak_player_state_v2';
-const REFRAMES_KEY = 'double_speak_arsenal_v2';
+// ─── Default State & Local Storage Persistence ──────────────────────────────
 
 export function createDefaultState(): PlayerState {
   return {
     xp: 0,
     streakDays: 1,
-    lastActiveDate: new Date().toISOString().slice(0, 10),
+    lastActiveDate: getTodayIsoDate(),
     soundEnabled: true,
+    onboardingCompleted: false,
+    activeCourseId: 'frame-craft',
     completedStages: [],
     stageCheckpoints: {},
     moveMastery: {},
+    reviewQueue: [],
     bossesDefeated: [],
     totalCorrect: 0,
     totalAnswered: 0,
   };
 }
 
-export function computeRank(xp: number): {
-  level: number;
-  title: string;
-  league: string;
-  nextLevelXp: number;
-  currentLevelXp: number;
-  pct: number;
-} {
-  const tiers = [
-    { min: 0, title: 'Initiate', league: 'Obsidian Tier' },
-    { min: 150, title: 'Frame Scout', league: 'Obsidian Tier' },
-    { min: 380, title: 'Word Flipper', league: 'Cobalt Tier' },
-    { min: 700, title: 'Lens Shifter', league: 'Cobalt Tier' },
-    { min: 1100, title: 'Criteria Tactician', league: 'Amethyst Tier' },
-    { min: 1600, title: 'Equation Breaker', league: 'Amethyst Tier' },
-    { min: 2200, title: 'Virus Hunter', league: 'Solar Gold Tier' },
-    { min: 3000, title: 'Frame Architect', league: 'Solar Gold Tier' },
-    { min: 4000, title: 'Sovereign Speaker', league: 'Apex Prism' },
-  ];
-  let idx = 0;
-  for (let i = 0; i < tiers.length; i++) {
-    if (xp >= tiers[i].min) idx = i;
-  }
-  const currentLevelXp = tiers[idx].min;
-  const nextLevelXp = idx < tiers.length - 1 ? tiers[idx + 1].min : tiers[idx].min + 1200;
-  const pct = Math.min(100, Math.round(((xp - currentLevelXp) / (nextLevelXp - currentLevelXp)) * 100));
+function normalizePlayerState(raw: Partial<PlayerState> | null | undefined): PlayerState {
+  const base = createDefaultState();
+  if (!raw || typeof raw !== 'object') return base;
+
   return {
-    level: idx + 1,
-    title: tiers[idx].title,
-    league: tiers[idx].league,
-    nextLevelXp,
-    currentLevelXp,
-    pct,
+    xp: typeof raw.xp === 'number' && Number.isFinite(raw.xp) ? Math.max(0, Math.floor(raw.xp)) : base.xp,
+    streakDays:
+      typeof raw.streakDays === 'number' && Number.isFinite(raw.streakDays)
+        ? Math.max(1, Math.floor(raw.streakDays))
+        : base.streakDays,
+    lastActiveDate:
+      typeof raw.lastActiveDate === 'string' && raw.lastActiveDate.trim() ? raw.lastActiveDate : base.lastActiveDate,
+    soundEnabled: typeof raw.soundEnabled === 'boolean' ? raw.soundEnabled : base.soundEnabled,
+    onboardingCompleted:
+      typeof raw.onboardingCompleted === 'boolean' ? raw.onboardingCompleted : base.onboardingCompleted,
+    activeCourseId:
+      typeof raw.activeCourseId === 'string' && raw.activeCourseId.trim() ? raw.activeCourseId : base.activeCourseId,
+    completedStages: Array.isArray(raw.completedStages)
+      ? raw.completedStages.filter((s): s is string => typeof s === 'string')
+      : base.completedStages,
+    stageCheckpoints:
+      raw.stageCheckpoints && typeof raw.stageCheckpoints === 'object' && !Array.isArray(raw.stageCheckpoints)
+        ? raw.stageCheckpoints
+        : base.stageCheckpoints,
+    moveMastery:
+      raw.moveMastery && typeof raw.moveMastery === 'object' && !Array.isArray(raw.moveMastery)
+        ? raw.moveMastery
+        : base.moveMastery,
+    reviewQueue: Array.isArray(raw.reviewQueue)
+      ? raw.reviewQueue.filter((s): s is string => typeof s === 'string')
+      : base.reviewQueue,
+    bossesDefeated: Array.isArray(raw.bossesDefeated)
+      ? raw.bossesDefeated.filter((s): s is string => typeof s === 'string')
+      : base.bossesDefeated,
+    totalCorrect:
+      typeof raw.totalCorrect === 'number' && Number.isFinite(raw.totalCorrect)
+        ? Math.max(0, Math.floor(raw.totalCorrect))
+        : base.totalCorrect,
+    totalAnswered:
+      typeof raw.totalAnswered === 'number' && Number.isFinite(raw.totalAnswered)
+        ? Math.max(0, Math.floor(raw.totalAnswered))
+        : base.totalAnswered,
   };
 }
 
 export function loadLocalState(): PlayerState {
   try {
-    const raw = localStorage.getItem(STATE_KEY);
+    const raw = window.localStorage.getItem(LOCAL_STATE_KEY);
     if (!raw) return createDefaultState();
-    return { ...createDefaultState(), ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw) as Partial<PlayerState>;
+    return normalizePlayerState(parsed);
   } catch {
     return createDefaultState();
   }
@@ -113,228 +150,302 @@ export function loadLocalState(): PlayerState {
 
 export function saveLocalState(state: PlayerState): void {
   try {
-    localStorage.setItem(STATE_KEY, JSON.stringify(state));
+    window.localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(state));
   } catch {
-    // ignore storage limits
+    // Ignore storage quota or private-mode errors
   }
 }
 
-// ─── Auth API ───────────────────────────────────────────────────────────────
-
-export async function fetchCurrentUser(): Promise<AuthUser | null> {
+export function clearLocalState(): void {
   try {
-    const res = await fetch('/api/auth/me', { credentials: 'include' });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { user: AuthUser | null };
-    return data.user;
+    window.localStorage.removeItem(LOCAL_STATE_KEY);
+    window.localStorage.removeItem(LOCAL_ARSENAL_KEY);
   } catch {
-    return null;
+    // Ignore storage errors
   }
 }
 
-export async function registerAccount(payload: {
-  username: string;
-  displayName: string;
-  password: string;
-  avatarId: string;
-}): Promise<{ user?: AuthUser; error?: string }> {
+function readLocalArsenal(): CustomReframe[] {
   try {
-    const res = await fetch('/api/auth/register', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as { user?: AuthUser; error?: string };
-    return data;
-  } catch {
-    return { error: 'Network error. Please try again.' };
-  }
-}
-
-export async function loginAccount(payload: {
-  username: string;
-  password: string;
-}): Promise<{ user?: AuthUser; error?: string }> {
-  try {
-    const res = await fetch('/api/auth/login', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    const data = (await res.json()) as { user?: AuthUser; error?: string };
-    return data;
-  } catch {
-    return { error: 'Network error. Please try again.' };
-  }
-}
-
-export async function updateAccountProfile(payload: {
-  displayName: string;
-  avatarId: string;
-}): Promise<{ user?: AuthUser; error?: string }> {
-  try {
-    const res = await fetch('/api/auth/profile', {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    return (await res.json()) as { user?: AuthUser; error?: string };
-  } catch {
-    return { error: 'Could not update profile.' };
-  }
-}
-
-export async function logoutAccount(): Promise<void> {
-  try {
-    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-  } catch {
-    // ignore
-  }
-}
-
-export async function fetchLeaderboard(): Promise<LeaderboardEntry[]> {
-  try {
-    const res = await fetch('/api/leaderboard');
-    if (!res.ok) return [];
-    const data = (await res.json()) as { players: LeaderboardEntry[] };
-    return data.players ?? [];
+    const raw = window.localStorage.getItem(LOCAL_ARSENAL_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as CustomReframe[]) : [];
   } catch {
     return [];
   }
 }
 
-// ─── Player State Sync ──────────────────────────────────────────────────────
-
-export async function syncLoadState(isAuthenticated: boolean): Promise<{ state: PlayerState; synced: boolean }> {
-  const local = loadLocalState();
-  if (!isAuthenticated) return { state: local, synced: false };
-
+function writeLocalArsenal(reframes: CustomReframe[]): void {
   try {
-    const res = await fetch('/api/state', { credentials: 'include' });
-    if (!res.ok) return { state: local, synced: false };
-    const data = (await res.json()) as { authenticated: boolean; state: PlayerState | null };
-    if (data.authenticated && data.state) {
-      // Cloud state wins for signed-in user (prevents family member cross-contamination on shared devices)
-      saveLocalState(data.state);
-      return { state: data.state, synced: true };
-    }
-    if (data.authenticated && !data.state) {
-      // Seed brand-new account with any guest XP earned before signing up
-      await syncSaveState(local, true);
-      return { state: local, synced: true };
-    }
-    return { state: local, synced: false };
+    window.localStorage.setItem(LOCAL_ARSENAL_KEY, JSON.stringify(reframes));
   } catch {
-    return { state: local, synced: false };
+    // Ignore storage errors
   }
+}
+
+// ─── Internal Fetch Helper ──────────────────────────────────────────────────
+
+async function apiJson<T>(
+  path: string,
+  init: RequestInit = {}
+): Promise<{ ok: boolean; status: number; data: T | null; error?: string }> {
+  try {
+    const headers = new Headers(init.headers);
+    if (init.body && !headers.has('Content-Type')) {
+      headers.set('Content-Type', 'application/json');
+    }
+    const response = await fetch(path, {
+      ...init,
+      headers,
+      credentials: 'include',
+    });
+
+    const contentType = response.headers.get('content-type') || '';
+    const payload = contentType.includes('application/json') ? ((await response.json()) as Record<string, unknown>) : null;
+
+    if (!response.ok) {
+      const message =
+        payload && typeof payload.error === 'string' ? payload.error : `Request failed (${response.status})`;
+      return { ok: false, status: response.status, data: null, error: message };
+    }
+
+    return { ok: true, status: response.status, data: payload as T };
+  } catch {
+    return { ok: false, status: 0, data: null, error: 'Network error. Please check your connection.' };
+  }
+}
+
+// ─── Multi-User Auth API ────────────────────────────────────────────────────
+
+export async function fetchCurrentUser(): Promise<AuthUser | null> {
+  const res = await apiJson<{ user: AuthUser | null }>('/api/auth/me');
+  return res.ok && res.data ? res.data.user : null;
+}
+
+export async function registerAccount(input: {
+  username: string;
+  displayName?: string;
+  password: string;
+  avatarId?: string;
+}): Promise<{ ok: true; user: AuthUser } | { ok: false; error: string }> {
+  const res = await apiJson<{ ok: boolean; user: AuthUser }>('/api/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (res.ok && res.data?.user) {
+    return { ok: true, user: res.data.user };
+  }
+  return { ok: false, error: res.error || 'Could not create account.' };
+}
+
+export async function loginAccount(input: {
+  username: string;
+  password: string;
+}): Promise<{ ok: true; user: AuthUser } | { ok: false; error: string }> {
+  const res = await apiJson<{ ok: boolean; user: AuthUser }>('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+  if (res.ok && res.data?.user) {
+    return { ok: true, user: res.data.user };
+  }
+  return { ok: false, error: res.error || 'Invalid username or password.' };
+}
+
+export async function updateAccountProfile(input: {
+  displayName?: string;
+  avatarId?: string;
+}): Promise<{ ok: true; user: AuthUser } | { ok: false; error: string }> {
+  const res = await apiJson<{ ok: boolean; user: AuthUser }>('/api/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(input),
+  });
+  if (res.ok && res.data?.user) {
+    return { ok: true, user: res.data.user };
+  }
+  return { ok: false, error: res.error || 'Could not update profile.' };
+}
+
+export async function logoutAccount(): Promise<void> {
+  await apiJson('/api/auth/logout', { method: 'POST' });
+  clearLocalState();
+}
+
+// ─── State Sync & Seamless Guest-to-Account Migration ───────────────────────
+
+export async function syncLoadState(isAuthenticated: boolean): Promise<PlayerState> {
+  const local = touchDailyStreak(loadLocalState());
+
+  if (!isAuthenticated) {
+    saveLocalState(local);
+    return local;
+  }
+
+  const res = await apiJson<{ authenticated: boolean; state: Partial<PlayerState> | null }>('/api/state');
+  if (!res.ok || !res.data || !res.data.authenticated) {
+    saveLocalState(local);
+    return local;
+  }
+
+  // Brand-new account: immediately migrate guest local progress & Arsenal to D1
+  if (!res.data.state) {
+    saveLocalState(local);
+    await syncSaveState(local, true);
+    void migrateLocalArsenalToCloud();
+    return local;
+  }
+
+  const normalized = normalizePlayerState(res.data.state);
+  const hydrated = touchDailyStreak(normalized);
+  saveLocalState(hydrated);
+
+  if (hydrated.lastActiveDate !== normalized.lastActiveDate || hydrated.streakDays !== normalized.streakDays) {
+    void syncSaveState(hydrated, true);
+  }
+
+  return hydrated;
 }
 
 export async function syncSaveState(state: PlayerState, isAuthenticated: boolean): Promise<boolean> {
   saveLocalState(state);
-  if (!isAuthenticated) return false;
-  try {
-    const res = await fetch('/api/state', {
-      method: 'PUT',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(state),
+  if (!isAuthenticated) return true;
+
+  const res = await apiJson<{ ok: boolean }>('/api/state', {
+    method: 'PUT',
+    body: JSON.stringify(state),
+  });
+  return res.ok;
+}
+
+async function migrateLocalArsenalToCloud(): Promise<void> {
+  const localItems = readLocalArsenal().filter((item) => item.id.startsWith('local-'));
+  if (localItems.length === 0) return;
+
+  for (const item of localItems.slice(0, 25)) {
+    await apiJson('/api/reframes', {
+      method: 'POST',
+      body: JSON.stringify({
+        belief: item.belief,
+        patternId: item.patternId,
+        reframe: item.reframe,
+        notes: item.notes,
+      }),
     });
-    return res.ok;
-  } catch {
-    return false;
   }
 }
 
-// ─── Arsenal Reframes ───────────────────────────────────────────────────────
+// ─── Leaderboard ────────────────────────────────────────────────────────────
 
-export async function loadCustomReframes(isAuthenticated: boolean): Promise<CustomReframe[]> {
-  let local: CustomReframe[] = [];
-  try {
-    local = JSON.parse(localStorage.getItem(REFRAMES_KEY) || '[]');
-  } catch {
-    local = [];
+export async function fetchLeaderboard(currentUserId?: string): Promise<LeaderboardEntry[]> {
+  const res = await apiJson<{ players: LeaderboardEntry[] }>('/api/leaderboard');
+  if (!res.ok || !res.data || !Array.isArray(res.data.players)) {
+    return [];
   }
-  if (!isAuthenticated) return local;
+  return res.data.players.map((entry) => ({
+    ...entry,
+    stagesCount: typeof entry.stagesCount === 'number' ? entry.stagesCount : 0,
+    isCurrentUser: Boolean(currentUserId && entry.id === currentUserId),
+  }));
+}
 
-  try {
-    const res = await fetch('/api/reframes', { credentials: 'include' });
-    if (!res.ok) return local;
-    const data = (await res.json()) as { reframes: CustomReframe[] };
-    localStorage.setItem(REFRAMES_KEY, JSON.stringify(data.reframes || []));
-    return data.reframes || [];
-  } catch {
-    return local;
+// ─── Personal Arsenal (Custom Reframes CRUD) ────────────────────────────────
+
+export async function loadCustomReframes(isAuthenticated?: boolean): Promise<CustomReframe[]> {
+  if (isAuthenticated === false) {
+    return readLocalArsenal();
   }
+
+  const res = await apiJson<{ reframes: CustomReframe[] }>('/api/reframes');
+  if (res.ok && res.data && Array.isArray(res.data.reframes)) {
+    writeLocalArsenal(res.data.reframes);
+    return res.data.reframes;
+  }
+  return readLocalArsenal();
 }
 
 export async function saveCustomReframe(
-  entry: {
-    beliefA: string;
-    connector: string;
-    beliefB: string;
+  input: {
+    belief: string;
     patternId: string;
-    reframeText: string;
+    reframe: string;
     notes?: string;
   },
-  isAuthenticated: boolean
-): Promise<CustomReframe> {
-  const item: CustomReframe = {
-    id: crypto.randomUUID(),
-    belief_a: entry.beliefA,
-    connector: entry.connector,
-    belief_b: entry.beliefB,
-    pattern_id: entry.patternId,
-    reframe_text: entry.reframeText,
-    notes: entry.notes || '',
-    created_at: new Date().toISOString(),
+  isAuthenticated?: boolean
+): Promise<CustomReframe | null> {
+  const trimmedBelief = input.belief.trim();
+  const trimmedReframe = input.reframe.trim();
+  if (!trimmedBelief || !trimmedReframe) return null;
+
+  if (isAuthenticated !== false) {
+    const res = await apiJson<{ ok: boolean; id: string; createdAt: string; reframe?: CustomReframe }>('/api/reframes', {
+      method: 'POST',
+      body: JSON.stringify({
+        belief: trimmedBelief,
+        patternId: input.patternId,
+        reframe: trimmedReframe,
+        notes: input.notes?.trim() || undefined,
+      }),
+    });
+
+    if (res.ok && res.data) {
+      const created: CustomReframe = res.data.reframe ?? {
+        id: res.data.id,
+        belief: trimmedBelief,
+        patternId: input.patternId,
+        reframe: trimmedReframe,
+        notes: input.notes?.trim() || undefined,
+        createdAt: res.data.createdAt,
+      };
+      const existing = readLocalArsenal().filter((r) => r.id !== created.id);
+      writeLocalArsenal([created, ...existing].slice(0, 100));
+      return created;
+    }
+  }
+
+  // Guest or offline fallback
+  const localItem: CustomReframe = {
+    id: `local-${crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36)}`,
+    belief: trimmedBelief,
+    patternId: input.patternId,
+    reframe: trimmedReframe,
+    notes: input.notes?.trim() || undefined,
+    createdAt: new Date().toISOString(),
   };
-  if (isAuthenticated) {
-    try {
-      const res = await fetch('/api/reframes', {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(entry),
-      });
-      if (res.ok) {
-        const data = (await res.json()) as { id: string; createdAt: string };
-        item.id = data.id;
-        item.created_at = data.createdAt;
-      }
-    } catch {
-      // offline fallback
-    }
-  }
-  const prev: CustomReframe[] = JSON.parse(localStorage.getItem(REFRAMES_KEY) || '[]');
-  localStorage.setItem(REFRAMES_KEY, JSON.stringify([item, ...prev]));
-  return item;
+  writeLocalArsenal([localItem, ...readLocalArsenal()].slice(0, 100));
+  return localItem;
 }
 
-export async function deleteCustomReframe(id: string, isAuthenticated: boolean): Promise<void> {
-  const prev: CustomReframe[] = JSON.parse(localStorage.getItem(REFRAMES_KEY) || '[]');
-  localStorage.setItem(REFRAMES_KEY, JSON.stringify(prev.filter((r) => r.id !== id)));
-  if (isAuthenticated) {
-    try {
-      await fetch(`/api/reframes/${id}`, { method: 'DELETE', credentials: 'include' });
-    } catch {
-      // offline fallback
-    }
+export async function deleteCustomReframe(id: string, isAuthenticated?: boolean): Promise<boolean> {
+  const remaining = readLocalArsenal().filter((item) => item.id !== id);
+  writeLocalArsenal(remaining);
+
+  if (isAuthenticated === false || id.startsWith('local-')) {
+    return true;
   }
+
+  const res = await apiJson<{ ok: boolean }>(`/api/reframes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  return res.ok;
 }
 
-// ─── Health & Proxmox Live Sparring ─────────────────────────────────────────
+// ─── Cloud Health & Proxmox Live-Sparring Bridge ────────────────────────────
 
-export async function checkCloudHealth(): Promise<{ ok: boolean; proxmoxBridgeConfigured: boolean }> {
-  try {
-    const res = await fetch('/api/health');
-    if (!res.ok) return { ok: false, proxmoxBridgeConfigured: false };
-    return (await res.json()) as { ok: boolean; proxmoxBridgeConfigured: boolean };
-  } catch {
+export async function checkCloudHealth(): Promise<{
+  ok: boolean;
+  proxmoxBridgeConfigured: boolean;
+  version?: string;
+}> {
+  const res = await apiJson<{ ok: boolean; proxmoxBridgeConfigured?: boolean; version?: string }>('/api/health');
+  if (!res.ok || !res.data) {
     return { ok: false, proxmoxBridgeConfigured: false };
   }
+  return {
+    ok: Boolean(res.data.ok),
+    proxmoxBridgeConfigured: Boolean(res.data.proxmoxBridgeConfigured),
+    version: res.data.version,
+  };
 }
 
 export async function enqueueProxmoxSpar(payload: {
@@ -342,35 +453,66 @@ export async function enqueueProxmoxSpar(payload: {
   bossId: string;
   userMessage: string;
   history: Array<{ role: string; text: string; pattern?: string }>;
-}): Promise<{ jobId: string; proxmoxBridgeConfigured: boolean } | null> {
-  try {
-    const res = await fetch('/api/spar/enqueue', {
-      method: 'POST',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    if (!res.ok) return null;
-    return (await res.json()) as { jobId: string; proxmoxBridgeConfigured: boolean };
-  } catch {
-    return null;
+  context?: Record<string, unknown>;
+}): Promise<{ ok: boolean; jobId?: string; proxmoxBridgeConfigured?: boolean; error?: string }> {
+  const res = await apiJson<{ ok: boolean; jobId: string; proxmoxBridgeConfigured?: boolean }>('/api/spar/enqueue', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok || !res.data) {
+    return { ok: false, error: res.error || 'Could not enqueue sparring turn.' };
   }
+  return {
+    ok: true,
+    jobId: res.data.jobId,
+    proxmoxBridgeConfigured: Boolean(res.data.proxmoxBridgeConfigured),
+  };
 }
 
-export async function pollProxmoxSparStatus(jobId: string): Promise<{
+interface RawSparStatusResponse {
+  jobId: string;
   status: 'pending' | 'claimed' | 'completed' | 'failed';
-  reply: ProxmoxSparReply | null;
-  error: string | null;
-} | null> {
-  try {
-    const res = await fetch(`/api/spar/status/${jobId}`, { credentials: 'include' });
-    if (!res.ok) return null;
-    return (await res.json()) as {
-      status: 'pending' | 'claimed' | 'completed' | 'failed';
-      reply: ProxmoxSparReply | null;
-      error: string | null;
+  reply?: {
+    adversaryReply?: string;
+    bossResponse?: string;
+    detectedMove?: string;
+    detectedPattern?: string;
+    frameScore?: number;
+    frameShiftScore?: number;
+    coachingTip?: string;
+    critique?: string;
+  } | null;
+  error?: string | null;
+}
+
+export async function pollProxmoxSparStatus(jobId: string): Promise<ProxmoxSparReply> {
+  const res = await apiJson<RawSparStatusResponse>(`/api/spar/status/${encodeURIComponent(jobId)}`);
+  if (!res.ok || !res.data) {
+    return {
+      jobId,
+      status: 'failed',
+      source: 'proxmox',
     };
-  } catch {
-    return null;
   }
+
+  const rawStatus = res.data.status;
+  const mappedStatus: ProxmoxSparReply['status'] =
+    rawStatus === 'pending'
+      ? 'queued'
+      : rawStatus === 'claimed'
+        ? 'processing'
+        : rawStatus === 'completed'
+          ? 'completed'
+          : 'failed';
+
+  const reply = res.data.reply;
+  return {
+    jobId: res.data.jobId || jobId,
+    status: mappedStatus,
+    adversaryReply: reply?.adversaryReply ?? reply?.bossResponse,
+    detectedMove: reply?.detectedMove ?? reply?.detectedPattern,
+    frameScore: reply?.frameScore ?? reply?.frameShiftScore,
+    coachingTip: reply?.coachingTip ?? reply?.critique,
+    source: 'proxmox',
+  };
 }
